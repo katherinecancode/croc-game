@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lotus Journey - Pond Survival Game</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background: linear-gradient(to bottom, #021e17, #073b31);
+        }
+        canvas {
+            box-shadow: 0 25px 60px rgba(0,0,0,0.6);
+            border: 4px solid #115e59;
+        }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col items-center justify-center text-emerald-100 font-sans overflow-hidden">
+
+    <div class="mb-4 text-center select-none">
+        <h1 class="text-4xl font-black tracking-widest bg-gradient-to-r from-pink-400 via-emerald-300 to-teal-400 bg-clip-text text-transparent">
+            LOTUS JOURNEY
+        </h1>
+        <p class="text-xs text-emerald-400/80 mt-1">
+            Navigate using <span class="bg-teal-950 px-1.5 py-0.5 rounded border border-teal-700 text-pink-300 font-mono">W, A, S, D</span> or <span class="bg-teal-950 px-1.5 py-0.5 rounded border border-teal-700 text-pink-300 font-mono">↑, ↓, ←, →</span> keys.
+        </p>
+    </div>
+
+    <div class="relative rounded-2xl overflow-hidden">
+        <canvas id="pondCanvas" width="900" height="450"></canvas>
+        
+        <div id="uiOverlay" class="absolute inset-0 bg-teal-950/90 flex flex-col items-center justify-center transition-opacity duration-300">
+            <h2 id="overlayTitle" class="text-4xl font-extrabold text-pink-400 mb-2 drop-shadow">Cross the Safe Waters</h2>
+            <p id="overlaySub" class="text-sm text-emerald-300 max-w-md text-center mb-6 px-4">
+                Guide the delicate pink lotus flower across the dangerous pond to the blooming right bank. Beware of the hidden predators patrolling the deep currents!
+            </p>
+            <button id="actionBtn" onclick="startGame()" class="bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-bold tracking-wider px-8 py-3 rounded-full text-lg shadow-lg transform active:scale-95 transition-all">
+                START ODYSSEY
+            </button>
+        </div>
+    </div>
+
+    <div class="mt-4 flex gap-8 font-mono text-sm tracking-wide text-emerald-400">
+        <div>CROSSINGS: <span id="scoreVal" class="text-pink-400 font-bold">0</span></div>
+        <div>HIGHEST SCORE: <span id="highScoreVal" class="text-yellow-400 font-bold">0</span></div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('pondCanvas');
+        const ctx = canvas.getContext('2d');
+        const uiOverlay = document.getElementById('uiOverlay');
+        const overlayTitle = document.getElementById('overlayTitle');
+        const overlaySub = document.getElementById('overlaySub');
+        const actionBtn = document.getElementById('actionBtn');
+
+        // State Machine Globals
+        let gameActive = false;
+        let score = 0;
+        let highScore = 0;
+        let keys = {};
+        let particles = [];
+        let lilyPads = [];
+
+        // Game Configuration Layout Specs
+        const startBankX = 60;   // Safe left zone boundary
+        const safeZoneWidth = 80;
+        const endBankX = canvas.width - 60; // Safe right zone boundary
+
+        // Player Instance Node
+        const lotus = {
+            x: 40,
+            y: canvas.height / 2,
+            radius: 16,
+            speed: 4.5,
+            color: '#f472b6' // Vibrant Lotus Pink
+        };
+
+        // Enemy Entity System
+        let alligators = [];
+        const baseGatorSpeed = 3.0;
+
+        // Interactive Key Listener Matrix
+        window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+        window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+        // Map Decorator Generator (Ambient Background Lilypads)
+        function generateEnvironment() {
+            lilyPads = [];
+            for(let i=0; i<15; i++) {
+                lilyPads.push({
+                    x: Math.random() * (canvas.width - 200) + 100,
+                    y: Math.random() * (canvas.height - 40) + 20,
+                    radius: Math.random() * 15 + 10,
+                    angle: Math.random() * Math.PI
+                });
+            }
+        }
+
+        // Initialize/Ramp Predator Pools
+        function populateAlligators() {
+            alligators = [];
+            // Dynamically scale gator count up as player achieves multiple pond crossings
+            const count = Math.min(4 + Math.floor(score / 2), 8); 
+            const channelSpacing = (endBankX - safeZoneWidth - startBankX - 40) / count;
+
+            for (let i = 0; i < count; i++) {
+                const laneX = startBankX + safeZoneWidth + (i * channelSpacing) + 20;
+                const speedModifier = (Math.random() * 1.5 + 0.8) * (1 + (score * 0.08));
+                
+                alligators.push({
+                    x: laneX,
+                    y: Math.random() * (canvas.height - 120) + 40,
+                    width: 32,
+                    height: 85,
+                    speedY: baseGatorSpeed * speedModifier,
+                    direction: Math.random() > 0.5 ? 1 : -1,
+                    jawState: 0, // Used to animate chomping mouth cycles
+                    jawDir: 1
+                });
+            }
+        }
+
+        function startGame() {
+            score = 0;
+            document.getElementById('scoreVal').innerText = score;
+            resetLotusPosition();
+            populateAlligators();
+            generateEnvironment();
+            particles = [];
+            
+            uiOverlay.classList.add('opacity-0', 'pointer-events-none');
+            gameActive = true;
+            animate();
+        }
+
+        function resetLotusPosition() {
+            lotus.x = 40;
+            lotus.y = canvas.height / 2;
+        }
+
+        function triggerDeathExplosion() {
+            // Drop gorgeous pink petal burst particles upon contact loss
+            for(let i=0; i<30; i++) {
+                particles.push({
+                    x: lotus.x,
+                    y: lotus.y,
+                    vx: (Math.random() - 0.5) * 8,
+                    vy: (Math.random() - 0.5) * 8,
+                    radius: Math.random() * 6 + 2,
+                    alpha: 1,
+                    decay: Math.random() * 0.02 + 0.015
+                });
+            }
+        }
+
+        function triggerSuccessBurst() {
+            // Sparkling splash when finishing the journey channel
+            for(let i=0; i<25; i++) {
+                particles.push({
+                    x: lotus.x,
+                    y: lotus.y,
+                    vx: (Math.random() - 0.3) * 6,
+                    vy: (Math.random() - 0.5) * 5,
+                    radius: Math.random() * 4 + 2,
+                    alpha: 1,
+                    decay: Math.random() * 0.03 + 0.02
+                });
+            }
+        }
+
+        function gameOver() {
+            gameActive = false;
+            triggerDeathExplosion();
+            
+            // Render remaining explosion ticks out prior to launching dialog UI
+            setTimeout(() => {
+                uiOverlay.classList.remove('opacity-0', 'pointer-events-none');
+                overlayTitle.innerText = "The Lotus Was Eaten!";
+                overlayTitle.className = "text-4xl font-extrabold text-rose-500 mb-2 drop-shadow";
+                overlaySub.innerHTML = `An alligator snapped the blossom before it reached safety.<br><span class="text-xl text-emerald-400 mt-2 block font-mono">Crossings Completed: <strong class="text-pink-400">${score}</strong></span>`;
+                actionBtn.innerText = "RESTART ODYSSEY";
+            }, 600);
+        }
+
+        // Vector Physics Updates
+        function update() {
+            if (!gameActive) {
+                // Keep particles updating even during short gameover buffer windows
+                updateParticles();
+                return;
+            }
+
+            // 1. Core Character Motion Matrix
+            if (keys['arrowleft'] || keys['a']) lotus.x -= lotus.speed;
+            if (keys['arrowright'] || keys['d']) lotus.x += lotus.speed;
+            if (keys['arrowup'] || keys['w']) lotus.y -= lotus.speed;
+            if (keys['arrowdown'] || keys['s']) lotus.y += lotus.speed;
+
+            // Boundaries
+            if (lotus.x < lotus.radius) lotus.x = lotus.radius;
+            if (lotus.y < lotus.radius) lotus.y = lotus.radius;
+            if (lotus.y > canvas.height - lotus.radius) lotus.y = canvas.height - lotus.radius;
+
+            // 2. Success Gate Validation Condition (Reaching Right Shore)
+            if (lotus.x >= endBankX) {
+                score++;
+                triggerSuccessBurst();
+                if (score > highScore) {
+                    highScore = score;
+                    document.getElementById('highScoreVal').innerText = highScore;
+                }
+                document.getElementById('scoreVal').innerText = score;
+                resetLotusPosition();
+                populateAlligators(); // Scale alligator numbers/velocity metrics instantly
+            }
+
+            // 3. Predator Movement Dynamics & Hitbox Processing
+            alligators.forEach(g => {
+                g.y += g.speedY * g.direction;
+                
+                // Vertical lane wall bounce
+                if (g.y <= 10 || g.y >= canvas.height - g.height - 10) {
+                    g.direction *= -1;
+                }
+
+                // Animate Jaw Chomp Cycles
+                g.jawState += 0.05 * g.jawDir;
+                if(g.jawState > 1 || g.jawState < 0) g.jawDir *= -1;
+
+                // Circular-to-Rectangle Close Proximity Collision Intersect Math
+                let closestX = Math.max(g.x, Math.min(lotus.x, g.x + g.width));
+                let closestY = Math.max(g.y, Math.min(lotus.y, g.y + g.height));
+                let distanceX = lotus.x - closestX;
+                let distanceY = lotus.y - closestY;
+                let distanceSquared = (distanceX * distanceX) + (distanceY * distanceY);
+
+                if (distanceSquared < (lotus.radius * lotus.radius)) {
+                    gameOver();
+                }
+            });
+
+            updateParticles();
+        }
+
+        function updateParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.alpha -= p.decay;
+                if (p.alpha <= 0) particles.splice(i, 1);
+            }
+        }
+
+        // Composite Frame Graphics Pipeline Renderer
+        function render() {
+            // Clear & Draw Rich Pond Liquid Water Base
+            ctx.fillStyle = '#064e3b';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw Deep Water Current Ripple Wave Paths
+            ctx.strokeStyle = '#047857';
+            ctx.lineWidth = 1.5;
+            for(let i=0; i<6; i++) {
+                ctx.beginPath();
+                let shiftY = (Date.now() * 0.03 + (i * 80)) % canvas.height;
+                ctx.moveTo(startBankX + 20, shiftY);
+                ctx.bezierCurveTo(canvas.width/3, shiftY - 20, 2*canvas.width/3, shiftY + 20, endBankX - 20, shiftY);
+                ctx.stroke();
+            }
+
+            // Draw Environmental LilyPads
+            lilyPads.forEach(pad => {
+                ctx.fillStyle = '#0f766e';
+                ctx.beginPath();
+                // Draw circle with slice wedge missing for classic lily pad styling
+                ctx.arc(pad.x, pad.y, pad.radius, pad.angle + 0.4, pad.angle + Math.PI * 2 - 0.4);
+                ctx.lineTo(pad.x, pad.y);
+                ctx.fill();
+            });
+
+            // Draw Safety Banks (Left Shore & Right Sanctuary Bank)
+            ctx.fillStyle = '#022c22'; // Muddy Earth base lines
+            ctx.fillRect(0, 0, startBankX, canvas.height);
+            ctx.fillRect(endBankX, 0, canvas.width - endBankX, canvas.height);
+
+            ctx.fillStyle = '#115e59'; // Lush Grass Overgrowth Shores
+            ctx.fillRect(0, 0, startBankX - 10, canvas.height);
+            ctx.fillRect(endBankX + 10, 0, canvas.width - (endBankX + 10), canvas.height);
+
+            // Draw Target Sanctuary Flowers on the Right Safe Shore
+            ctx.fillStyle = '#f472b6';
+            for(let i=20; i<canvas.height; i+=45) {
+                ctx.beginPath();
+                ctx.arc(endBankX + 25, i, 6, 0, Math.PI*2);
+                ctx.fill();
+            }
+
+            // Draw Alligator Entities
+            alligators.forEach(g => {
+                ctx.save();
+                ctx.fillStyle = '#14532d'; // Dark Alligator Scales Green
+                
+                // 1. Draw Tail base
+                ctx.beginPath();
+                ctx.moveTo(g.x + g.width/2, g.y + g.height);
+                ctx.lineTo(g.x + g.width/2 - 10, g.y + g.height + 15 * g.direction);
+                ctx.lineTo(g.x + g.width/2 + 10, g.y + g.height);
+                ctx.fill();
+
+                // 2. Main Gator Body Core Rectangle Block
+                ctx.fillRect(g.x, g.y + 15, g.width, g.height - 30);
+
+                // 3. Spiked Armor Scale ridges
+                ctx.fillStyle = '#052e16';
+                ctx.fillRect(g.x + 6, g.y + 25, 6, g.height - 45);
+                ctx.fillRect(g.x + g.width - 12, g.y + 25, 6, g.height - 45);
+
+                // 4. Gator Head & Dynamic animated Jaws
+                ctx.fillStyle = '#14532d';
+                ctx.fillRect(g.x + 2, g.y, g.width - 4, 18); // Skull base
+                
+                // Yellow Glow Eyes
+                ctx.fillStyle = '#eab308';
+                ctx.fillRect(g.x + 5, g.y + 8, 4, 4);
+                ctx.fillRect(g.x + g.width - 9, g.y + 8, 4, 4);
+
+                // White Jagged teeth patterns inside moving jaw vectors
+                ctx.fillStyle = '#ffffff';
+                let jawShift = g.jawState * 6;
+                if(g.direction === -1) { // Moving north
+                    ctx.fillRect(g.x + 4, g.y - 2, 2, 3);
+                    ctx.fillRect(g.x + g.width - 6, g.y - 2, 2, 3);
+                } else { // Moving south
+                    ctx.fillRect(g.x + 4, g.y + g.height - 2, 2, 3);
+                    ctx.fillRect(g.x + g.width - 6, g.y + g.height - 2, 2, 3);
+                }
+
+                ctx.restore();
+            });
+
+            // Draw Player Node Entity (Lotus Blossom Layering Layout)
+            if (gameActive || particles.length > 0) {
+                ctx.save();
+                // Structural outer green floating leaf pad support base
+                ctx.fillStyle = '#134e4a';
+                ctx.beginPath();
+                ctx.arc(lotus.x, lotus.y, lotus.radius + 3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Draw layered symmetric lotus petal vectors
+                ctx.fillStyle = lotus.color;
+                for(let i=0; i<8; i++) {
+                    ctx.save();
+                    ctx.translate(lotus.x, lotus.y);
+                    ctx.rotate((i * Math.PI) / 4 + (Date.now() * 0.001)); // Slower ambient breathing twist
+                    ctx.beginPath();
+                    ctx.ellipse(0, -lotus.radius + 4, lotus.radius/2.5, lotus.radius/1.2, 0, 0, Math.PI*2);
+                    ctx.fill();
+                    ctx.restore();
+                }
+
+                // Golden Glowing Seed pod core center
+                ctx.fillStyle = '#facc15';
+                ctx.beginPath();
+                ctx.arc(lotus.x, lotus.y, lotus.radius / 2.2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+
+            // Draw Real-Time Burst Particles Layout
+            particles.forEach(p => {
+                ctx.save();
+                ctx.globalAlpha = p.alpha;
+                ctx.fillStyle = '#f43f5e';
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            });
+        }
+
+        // High Performance Core Animation Execution Loop 
+        function animate() {
+            update();
+            render();
+            if (gameActive || particles.length > 0) {
+                requestAnimationFrame(animate);
+            }
+        }
+
+        // Initialize Background Paints on Bootup Setup
+        generateEnvironment();
+        render();
+    </script>
+</body>
+</html>
